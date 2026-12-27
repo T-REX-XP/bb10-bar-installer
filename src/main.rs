@@ -3,7 +3,7 @@
     windows_subsystem = "windows"
 )]
 
-use bb10_bar_installer::{catalog, device};
+use bb10_bar_installer::{catalog, device, modules};
 
 use std::{cell::Cell, collections::HashSet, path::PathBuf, rc::Rc, thread};
 
@@ -49,6 +49,15 @@ const CONTROL_PADDING: i32 = 14;
 const CONTROL_ICON: i32 = 18;
 
 enum Message {
+    ShowModules,
+    ShowBars,
+    RefreshModules,
+    ModulesLoaded(Result<Vec<modules::Module>, String>),
+    ModuleSelected,
+    ChooseIdentity,
+    InstallModule,
+    ModuleProgress(String),
+    ModuleFinished(Result<(), String>),
     ChangeFolder,
     Refresh,
     SelectAll,
@@ -208,6 +217,24 @@ struct Ui {
     window: Window,
     brand: Frame,
     title: Frame,
+    modules_tab: Button,
+    bars_tab: Button,
+    bar_panel: Group,
+    module_panel: Group,
+    module_refresh: Button,
+    module_heading: Frame,
+    module_list: HoldBrowser,
+    module_details: Frame,
+    module_status: Frame,
+    module_address_label: Frame,
+    module_address: Input,
+    module_identity_label: Frame,
+    module_identity: Input,
+    module_choose_identity: Button,
+    module_install: Button,
+    module_busy: bool,
+    modules: Vec<modules::Module>,
+    modules_loaded: bool,
     folder_label: Frame,
     folder_value: Frame,
     change: Button,
@@ -247,8 +274,167 @@ struct Ui {
 }
 
 impl Ui {
+    fn show_modules(&mut self) {
+        self.bar_panel.hide();
+        self.module_panel.show();
+        if !self.modules_loaded {
+            self.refresh_modules();
+        }
+        self.window.redraw();
+    }
+
+    fn show_bars(&mut self) {
+        self.module_panel.hide();
+        self.bar_panel.show();
+        self.window.redraw();
+    }
+
+    fn refresh_modules(&mut self) {
+        self.module_status.set_label("Loading online registry…");
+        enabled(&mut self.module_refresh, false);
+        let sender = self.sender;
+        if thread::Builder::new()
+            .spawn(move || sender.send(Message::ModulesLoaded(modules::fetch_registry())))
+            .is_err()
+        {
+            self.module_status
+                .set_label("Could not start the registry request.");
+            enabled(&mut self.module_refresh, true);
+        }
+    }
+
+    fn modules_loaded(&mut self, result: Result<Vec<modules::Module>, String>) {
+        enabled(&mut self.module_refresh, true);
+        match result {
+            Ok(modules) => {
+                self.modules = modules;
+                self.modules_loaded = true;
+                self.module_list.clear();
+                for module in &self.modules {
+                    self.module_list.add(&format!(
+                        "{}  ·  {}  ·  {}",
+                        display(&module.name),
+                        display(&module.version),
+                        display(&module.state)
+                    ));
+                }
+                self.module_status.set_label(&format!(
+                    "{} module(s) in the online registry",
+                    self.modules.len()
+                ));
+                self.module_details
+                    .set_label("Select a module to see its details.");
+            }
+            Err(error) => self.module_status.set_label(&display(&error)),
+        }
+    }
+
+    fn module_selected(&mut self) {
+        let Some(module) = self
+            .modules
+            .get(self.module_list.value().saturating_sub(1) as usize)
+        else {
+            return;
+        };
+        let availability = if module.artifact.is_some() {
+            "Registry ZIP available · root SSH and AutoRoot v4 required."
+        } else {
+            "Source only · no installable artifact has been published."
+        };
+        self.module_details.set_label(&display(&format!(
+            "{}\nVersion {} · {}\n\n{}\n\nRequires: {}\n\nRisk: {}\n\n{}",
+            module.name,
+            module.version,
+            module.state,
+            module.summary,
+            module.requirements.join(", "),
+            module.risk,
+            availability,
+        )));
+        enabled(
+            &mut self.module_install,
+            module.artifact.is_some() && !self.module_busy,
+        );
+    }
+
+    fn choose_identity(&mut self) {
+        let mut chooser = FileDialog::new(FileDialogType::BrowseFile);
+        chooser.set_title("Choose SSH private key");
+        if matches!(chooser.try_show(), Ok(FileDialogAction::Success)) {
+            self.module_identity
+                .set_value(&chooser.filename().to_string_lossy());
+        }
+    }
+
+    fn begin_module_install(&mut self) {
+        let Some(module) = self
+            .modules
+            .get(self.module_list.value().saturating_sub(1) as usize)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(artifact) = &module.artifact else {
+            return;
+        };
+        let address = match self.module_address.value().trim().parse() {
+            Ok(address) => address,
+            Err(_) => {
+                self.module_status
+                    .set_label("Enter the handset's SSH IP address.");
+                return;
+            }
+        };
+        let identity = PathBuf::from(self.module_identity.value().trim());
+        if !identity.is_file() {
+            self.module_status
+                .set_label("Choose an existing SSH private key.");
+            return;
+        }
+        dialog::message_title("Confirm AutoRoot installation");
+        if dialog::choice2_default(
+            &format!(
+                "Install {} {} on {}?\n\n{}\n\nRequires: {}\n\nSHA-256: {}\n\nThe handset must already have AutoRoot v4 and trusted root SSH. The SSH host key must already be known on this computer.",
+                display(&module.name),
+                display(&module.version),
+                address,
+                display(&module.risk),
+                display(&module.requirements.join(", ")),
+                artifact.sha256,
+            ),
+            "Cancel",
+            "Install module",
+            "",
+        ) != Some(1)
+        {
+            return;
+        }
+        self.module_busy = true;
+        enabled(&mut self.module_install, false);
+        enabled(&mut self.module_refresh, false);
+        self.module_status
+            .set_label("Starting module installation…");
+        let sender = self.sender;
+        let connection = modules::RootConnection { address, identity };
+        if thread::Builder::new()
+            .spawn(move || {
+                let result = modules::install(&module, &connection, |status| {
+                    sender.send(Message::ModuleProgress(status.into()))
+                });
+                sender.send(Message::ModuleFinished(result));
+            })
+            .is_err()
+        {
+            self.module_busy = false;
+            enabled(&mut self.module_refresh, true);
+            self.module_selected();
+            self.module_status
+                .set_label("Could not start module installation.");
+        }
+    }
+
     fn new(sender: app::Sender<Message>) -> Self {
-        let mut window = Window::new(0, 0, 960, 660, APP_TITLE).center_screen();
+        let mut window = Window::new(0, 0, 960, 720, APP_TITLE).center_screen();
         window.set_color(SHELL);
         window.set_icon(PngImage::from_data(BRAND_PNG).ok());
         window.set_callback(move |_| sender.send(Message::Close));
@@ -256,6 +442,12 @@ impl Ui {
 
         let brand = brand_mark(43);
         let title = text(APP_TITLE, 26, INK, Font::HelveticaBold);
+        let mut modules_tab = Button::default().with_label("Online modules");
+        modules_tab.set_callback(move |_| sender.send(Message::ShowModules));
+        let mut bars_tab = Button::default().with_label("BAR installer");
+        bars_tab.set_callback(move |_| sender.send(Message::ShowBars));
+        let mut bar_panel = Group::default();
+        bar_panel.begin();
         let folder_label = text("Package folder", 13, MUTED, Font::HelveticaBold);
         let mut folder_value = text("", 14, INK, Font::Helvetica);
         folder_value.set_frame(FrameType::DownBox);
@@ -349,14 +541,81 @@ impl Ui {
         let status = text("", 13, MUTED, Font::Helvetica);
         let progress_track = fill(BORDER);
         let progress_fill = fill(ACCENT);
+        bar_panel.end();
+        let mut module_panel = Group::default();
+        module_panel.begin();
+        let module_refresh = action(
+            "Refresh registry",
+            include_bytes!("../assets/actions/refresh.png"),
+            false,
+            sender,
+            || Message::RefreshModules,
+        );
+        let module_heading = text(
+            "Modules from BC Manager registry",
+            18,
+            INK,
+            Font::HelveticaBold,
+        );
+        let mut module_list = HoldBrowser::default();
+        module_list.set_callback(move |_| sender.send(Message::ModuleSelected));
+        let mut module_details = text(
+            "Select a module to see its details.",
+            14,
+            INK,
+            Font::Helvetica,
+        );
+        module_details.set_align(Align::Inside | Align::Left | Align::Top | Align::Wrap);
+        let module_status = text("Loading online registry…", 13, MUTED, Font::Helvetica);
+        let module_address_label = text("Root SSH address", 12, MUTED, Font::HelveticaBold);
+        let mut module_address = Input::default();
+        module_address.set_tooltip("Root SSH address of the connected handset");
+        let module_identity_label = text("SSH private key", 12, MUTED, Font::HelveticaBold);
+        let mut module_identity = Input::default();
+        module_identity.set_tooltip("Path to the SSH private key; it is never uploaded");
+        let module_choose_identity = action(
+            "Choose key…",
+            include_bytes!("../assets/actions/folder.png"),
+            false,
+            sender,
+            || Message::ChooseIdentity,
+        );
+        let mut module_install = action(
+            "Install module",
+            include_bytes!("../assets/actions/install.png"),
+            true,
+            sender,
+            || Message::InstallModule,
+        );
+        enabled(&mut module_install, false);
+        module_panel.end();
+        module_panel.hide();
         window.end();
         window.resizable(&list);
-        window.size_range(760, 560, 0, 0);
+        window.size_range(760, 620, 0, 0);
 
         Self {
             window,
             brand,
             title,
+            modules_tab,
+            bars_tab,
+            bar_panel,
+            module_panel,
+            module_refresh,
+            module_heading,
+            module_list,
+            module_details,
+            module_status,
+            module_address_label,
+            module_address,
+            module_identity_label,
+            module_identity,
+            module_choose_identity,
+            module_install,
+            module_busy: false,
+            modules: Vec::new(),
+            modules_loaded: false,
             folder_label,
             folder_value,
             change,
@@ -402,24 +661,50 @@ impl Ui {
         let right = MARGIN + width;
         self.brand.resize(MARGIN, 17, 43, 43);
         self.title.resize(MARGIN + 53, 21, width - 53, 36);
-        self.folder_label.resize(MARGIN, 72, width, 19);
+        self.modules_tab.resize(MARGIN, 70, 150, 34);
+        self.bars_tab.resize(MARGIN + 158, 70, 150, 34);
+        self.bar_panel.resize(MARGIN, 108, width, height - 108);
+        self.module_panel.resize(MARGIN, 108, width, height - 108);
+        self.module_refresh.resize(right - 166, 119, 166, 35);
+        self.module_heading.resize(MARGIN, 119, width - 190, 35);
+        self.module_list
+            .resize(MARGIN, 168, width * 45 / 100, height - 320);
+        self.module_details.resize(
+            MARGIN + width * 45 / 100 + 18,
+            168,
+            width * 55 / 100 - 18,
+            height - 320,
+        );
+        self.module_address_label
+            .resize(MARGIN, height - 141, 170, 20);
+        self.module_address.resize(MARGIN, height - 119, 170, 35);
+        self.module_identity_label
+            .resize(MARGIN + 180, height - 141, width - 180, 20);
+        self.module_identity
+            .resize(MARGIN + 180, height - 119, width - 180 - 286, 35);
+        self.module_choose_identity
+            .resize(right - 276, height - 119, 120, 35);
+        self.module_install
+            .resize(right - 146, height - 119, 146, 35);
+        self.module_status.resize(MARGIN, height - 38, width, 22);
+        self.folder_label.resize(MARGIN, 112, width, 19);
         let refresh_width = secondary_width(&self.refresh);
         let change_width = secondary_width(&self.change);
         let change_left = right - refresh_width - CONTROL_GAP - change_width;
         self.folder_value
-            .resize(MARGIN, 96, change_left - CONTROL_GAP - MARGIN, 37);
-        self.change.resize(change_left, 96, change_width, 37);
+            .resize(MARGIN, 136, change_left - CONTROL_GAP - MARGIN, 37);
+        self.change.resize(change_left, 136, change_width, 37);
         self.refresh
-            .resize(right - refresh_width, 96, refresh_width, 37);
+            .resize(right - refresh_width, 136, refresh_width, 37);
         let clear_width = secondary_width(&self.clear);
         let select_width = secondary_width(&self.select_all);
         let select_left = right - clear_width - CONTROL_GAP - select_width;
         self.package_label
-            .resize(MARGIN, 153, select_left - CONTROL_GAP - MARGIN, 34);
-        self.select_all.resize(select_left, 153, select_width, 34);
-        self.clear.resize(right - clear_width, 153, clear_width, 34);
+            .resize(MARGIN, 193, select_left - CONTROL_GAP - MARGIN, 34);
+        self.select_all.resize(select_left, 193, select_width, 34);
+        self.clear.resize(right - clear_width, 193, clear_width, 34);
 
-        let header_y = 196;
+        let header_y = 236;
         let list_y = header_y + 36;
         let list_bottom = height - 172;
         let columns = columns(width - SCROLLBAR - 2);
@@ -937,6 +1222,23 @@ impl Ui {
 
     fn handle(&mut self, message: Message) {
         match message {
+            Message::ShowModules => self.show_modules(),
+            Message::ShowBars => self.show_bars(),
+            Message::RefreshModules => self.refresh_modules(),
+            Message::ModulesLoaded(result) => self.modules_loaded(result),
+            Message::ModuleSelected => self.module_selected(),
+            Message::ChooseIdentity => self.choose_identity(),
+            Message::InstallModule if !self.module_busy => self.begin_module_install(),
+            Message::ModuleProgress(status) => self.module_status.set_label(&display(&status)),
+            Message::ModuleFinished(result) => {
+                self.module_busy = false;
+                enabled(&mut self.module_refresh, true);
+                self.module_selected();
+                self.module_status.set_label(&match result {
+                    Ok(()) => "AutoRoot installer completed. Check the module's activation on the handset.".into(),
+                    Err(error) => display(&error),
+                });
+            }
             Message::ChangeFolder if !self.busy && !self.finding => self.choose_folder(),
             Message::Refresh if !self.busy && !self.finding => self.scan_folder(),
             Message::Install if !self.busy && !self.finding => self.begin_install(),
@@ -976,6 +1278,9 @@ impl Ui {
                 self.set_progress(None);
                 self.set_busy(false);
             }
+            Message::Close if self.module_busy => self
+                .module_status
+                .set_label("Wait for the module installation to finish."),
             Message::Close if self.busy => {
                 self.set_status("Wait for the current operation to finish.")
             }
