@@ -1,6 +1,6 @@
 # BlackCurrant Installer
 
-Standalone Rust desktop app with separate **Online modules** and **BAR installer** tabs. The BAR tab installs ordinary BlackBerry 10 application BARs over the USB device connection. The CLI/MCP server shares its BAR validation and handset transport core.
+Standalone Rust desktop app with separate **Online modules** and **BAR installer** tabs. Online modules opens by default and lists each module's icon, short description and version. The BAR tab installs ordinary BlackBerry 10 application BARs over the USB device connection. The CLI/MCP server shares its BAR validation and handset transport core.
 
 The Online modules tab reads the [BC Manager community registry](https://github.com/T-REX-XP/bc-manager/blob/main/registry/registry.json). An entry marked `installable` needs a versioned HTTPS ZIP artifact with a byte size and SHA-256. The desktop app verifies the downloaded size, hash, and AutoRoot `Package-Id`, then uses a previously trusted root SSH host key and a user-selected private key to call `/var/rootdata/installer` on an existing AutoRoot v4 handset. `ssh` and `scp` must be installed locally. The current registry entry is `source-only` and has no artifact, so it appears in the list but cannot be installed.
 

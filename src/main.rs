@@ -15,8 +15,8 @@ use fltk::{
     draw,
     enums::{Align, CallbackTrigger, Color, ColorDepth, Event, Font, FrameType, LabelType},
     frame::Frame,
-    group::{Group, Scroll, ScrollType},
-    image::{PngImage, RgbImage},
+    group::{Group, Scroll, ScrollType, Tabs},
+    image::{PngImage, RgbImage, SvgImage},
     input::Input,
     prelude::*,
     window::Window,
@@ -41,6 +41,7 @@ const GOOD: Color = Color::from_hex(0x276045);
 const ALERT: Color = Color::from_hex(0x8e3e32);
 const MARGIN: i32 = 28;
 const ROW_HEIGHT: i32 = 43;
+const MODULE_ROW_HEIGHT: i32 = 86;
 const SCROLLBAR: i32 = 12;
 const PACKAGE_MARK: i32 = 26;
 const PACKAGE_NAME_X: i32 = 78;
@@ -49,11 +50,10 @@ const CONTROL_PADDING: i32 = 14;
 const CONTROL_ICON: i32 = 18;
 
 enum Message {
-    ShowModules,
-    ShowBars,
+    TabChanged,
     RefreshModules,
     ModulesLoaded(Result<Vec<modules::Module>, String>),
-    ModuleSelected,
+    ModuleSelected(usize),
     ChooseIdentity,
     InstallModule,
     ModuleProgress(String),
@@ -213,17 +213,106 @@ impl Row {
     }
 }
 
+struct ModuleRow {
+    group: Group,
+    band: Frame,
+    icon: Frame,
+    name: Frame,
+    summary: Frame,
+    version: Frame,
+    state: Frame,
+    rule: Frame,
+    click: Button,
+}
+
+impl ModuleRow {
+    fn new(index: usize, module: &modules::Module, sender: app::Sender<Message>) -> Self {
+        let mut group = Group::default();
+        group.begin();
+        let band = fill(WHITE);
+        let mut icon = Frame::default();
+        if let Some(svg) = &module.icon_svg {
+            if let Ok(mut image) = SvgImage::from_data(svg) {
+                image.scale(48, 48, true, true);
+                icon.set_image(Some(image));
+            }
+        }
+        if icon.image().is_none() {
+            if let Ok(mut image) = PngImage::from_data(BRAND_PNG) {
+                image.scale(48, 48, true, true);
+                icon.set_image(Some(image));
+            }
+        }
+        let name = text(&display(&module.name), 15, INK, Font::HelveticaBold);
+        let mut summary = text(&display(&module.summary), 13, MUTED, Font::Helvetica);
+        summary.set_align(Align::Inside | Align::Left | Align::Wrap);
+        let version = text(
+            &format!("v{}", display(&module.version)),
+            13,
+            INK,
+            Font::HelveticaBold,
+        );
+        let state = text(
+            if module.artifact.is_some() {
+                "Available"
+            } else {
+                "Source only"
+            },
+            12,
+            MUTED,
+            Font::Helvetica,
+        );
+        let rule = fill(BORDER);
+        let mut click = Button::default();
+        click.set_frame(FrameType::NoBox);
+        click.set_tooltip(&format!("{} — {}", module.name, module.summary));
+        click.set_callback(move |_| sender.send(Message::ModuleSelected(index)));
+        group.end();
+        Self {
+            group,
+            band,
+            icon,
+            name,
+            summary,
+            version,
+            state,
+            rule,
+            click,
+        }
+    }
+
+    fn layout(&mut self, x: i32, y: i32, width: i32) {
+        self.group.resize(x, y, width, MODULE_ROW_HEIGHT);
+        self.band.resize(x, y, width, MODULE_ROW_HEIGHT);
+        self.icon.resize(x + 13, y + 18, 48, 48);
+        self.name.resize(x + 75, y + 9, width - 179, 24);
+        self.summary.resize(x + 75, y + 34, width - 94, 38);
+        self.version.resize(x + width - 97, y + 10, 87, 22);
+        self.state.resize(x + 75, y + 70, width - 90, 14);
+        self.rule.resize(x, y + MODULE_ROW_HEIGHT - 1, width, 1);
+        self.click.resize(x, y, width, MODULE_ROW_HEIGHT);
+    }
+
+    fn set_selected(&mut self, selected: bool) {
+        self.band
+            .set_color(if selected { ROW_SELECTED } else { WHITE });
+        self.band.redraw();
+    }
+}
+
 struct Ui {
     window: Window,
     brand: Frame,
     title: Frame,
-    modules_tab: Button,
-    bars_tab: Button,
+    tabs: Tabs,
     bar_panel: Group,
     module_panel: Group,
     module_refresh: Button,
     module_heading: Frame,
-    module_list: HoldBrowser,
+    module_list: Scroll,
+    module_row_group: Group,
+    module_rows: Vec<ModuleRow>,
+    selected_module: Option<usize>,
     module_details: Frame,
     module_status: Frame,
     module_address_label: Frame,
@@ -235,6 +324,7 @@ struct Ui {
     module_busy: bool,
     modules: Vec<modules::Module>,
     modules_loaded: bool,
+    modules_loading: bool,
     folder_label: Frame,
     folder_value: Frame,
     change: Button,
@@ -274,22 +364,23 @@ struct Ui {
 }
 
 impl Ui {
-    fn show_modules(&mut self) {
-        self.bar_panel.hide();
-        self.module_panel.show();
-        if !self.modules_loaded {
+    fn tab_changed(&mut self) {
+        if self
+            .tabs
+            .value()
+            .is_some_and(|group| group.label() == "Online modules")
+            && !self.modules_loaded
+            && !self.modules_loading
+        {
             self.refresh_modules();
         }
-        self.window.redraw();
-    }
-
-    fn show_bars(&mut self) {
-        self.module_panel.hide();
-        self.bar_panel.show();
-        self.window.redraw();
     }
 
     fn refresh_modules(&mut self) {
+        if self.modules_loading {
+            return;
+        }
+        self.modules_loading = true;
         self.module_status.set_label("Loading online registry…");
         enabled(&mut self.module_refresh, false);
         let sender = self.sender;
@@ -297,6 +388,7 @@ impl Ui {
             .spawn(move || sender.send(Message::ModulesLoaded(modules::fetch_registry())))
             .is_err()
         {
+            self.modules_loading = false;
             self.module_status
                 .set_label("Could not start the registry request.");
             enabled(&mut self.module_refresh, true);
@@ -304,20 +396,26 @@ impl Ui {
     }
 
     fn modules_loaded(&mut self, result: Result<Vec<modules::Module>, String>) {
+        self.modules_loading = false;
         enabled(&mut self.module_refresh, true);
         match result {
             Ok(modules) => {
                 self.modules = modules;
                 self.modules_loaded = true;
-                self.module_list.clear();
-                for module in &self.modules {
-                    self.module_list.add(&format!(
-                        "{}  ·  {}  ·  {}",
-                        display(&module.name),
-                        display(&module.version),
-                        display(&module.state)
-                    ));
-                }
+                self.selected_module = None;
+                self.module_row_group.clear();
+                self.module_rows.clear();
+                self.module_row_group.begin();
+                self.module_rows = self
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .map(|(index, module)| ModuleRow::new(index, module, self.sender))
+                    .collect();
+                self.module_row_group.end();
+                self.module_list.scroll_to(0, 0);
+                self.layout_module_rows();
+                enabled(&mut self.module_install, false);
                 self.module_status.set_label(&format!(
                     "{} module(s) in the online registry",
                     self.modules.len()
@@ -329,13 +427,14 @@ impl Ui {
         }
     }
 
-    fn module_selected(&mut self) {
-        let Some(module) = self
-            .modules
-            .get(self.module_list.value().saturating_sub(1) as usize)
-        else {
+    fn module_selected(&mut self, index: usize) {
+        let Some(module) = self.modules.get(index) else {
             return;
         };
+        self.selected_module = Some(index);
+        for (row_index, row) in self.module_rows.iter_mut().enumerate() {
+            row.set_selected(row_index == index);
+        }
         let availability = if module.artifact.is_some() {
             "Registry ZIP available · root SSH and AutoRoot v4 required."
         } else {
@@ -370,8 +469,8 @@ impl Ui {
 
     fn begin_module_install(&mut self) {
         let Some(module) = self
-            .modules
-            .get(self.module_list.value().saturating_sub(1) as usize)
+            .selected_module
+            .and_then(|index| self.modules.get(index))
             .cloned()
         else {
             return;
@@ -431,7 +530,9 @@ impl Ui {
         {
             self.module_busy = false;
             enabled(&mut self.module_refresh, true);
-            self.module_selected();
+            if let Some(index) = self.selected_module {
+                self.module_selected(index);
+            }
             self.module_status
                 .set_label("Could not start module installation.");
         }
@@ -446,11 +547,10 @@ impl Ui {
 
         let brand = brand_mark(43);
         let title = text(APP_TITLE, 26, INK, Font::HelveticaBold);
-        let mut modules_tab = Button::default().with_label("Online modules");
-        modules_tab.set_callback(move |_| sender.send(Message::ShowModules));
-        let mut bars_tab = Button::default().with_label("BAR installer");
-        bars_tab.set_callback(move |_| sender.send(Message::ShowBars));
-        let mut bar_panel = Group::default();
+        let mut tabs = Tabs::new(MARGIN, 70, 904, 630, "");
+        tabs.set_callback(move |_| sender.send(Message::TabChanged));
+        tabs.begin();
+        let mut bar_panel = Group::new(MARGIN, 101, 904, 599, "BAR installer");
         bar_panel.begin();
         let folder_label = text("Package folder", 13, MUTED, Font::HelveticaBold);
         let mut folder_value = text("", 14, INK, Font::Helvetica);
@@ -546,7 +646,7 @@ impl Ui {
         let progress_track = fill(BORDER);
         let progress_fill = fill(ACCENT);
         bar_panel.end();
-        let mut module_panel = Group::default();
+        let mut module_panel = Group::new(MARGIN, 101, 904, 599, "Online modules");
         module_panel.begin();
         let module_refresh = action(
             "Refresh registry",
@@ -561,8 +661,15 @@ impl Ui {
             INK,
             Font::HelveticaBold,
         );
-        let mut module_list = HoldBrowser::default();
-        module_list.set_callback(move |_| sender.send(Message::ModuleSelected));
+        let mut module_list = Scroll::default();
+        module_list.set_frame(FrameType::DownBox);
+        module_list.set_color(WHITE);
+        module_list.set_type(ScrollType::Vertical);
+        module_list.set_scrollbar_size(SCROLLBAR);
+        module_list.begin();
+        let module_row_group = Group::default();
+        module_row_group.end();
+        module_list.end();
         let mut module_details = text(
             "Select a module to see its details.",
             14,
@@ -593,22 +700,25 @@ impl Ui {
         );
         enabled(&mut module_install, false);
         module_panel.end();
-        module_panel.hide();
+        tabs.end();
+        let _ = tabs.set_value(&module_panel);
         window.end();
-        window.resizable(&list);
+        window.resizable(&tabs);
         window.size_range(760, 620, 0, 0);
 
         Self {
             window,
             brand,
             title,
-            modules_tab,
-            bars_tab,
+            tabs,
             bar_panel,
             module_panel,
             module_refresh,
             module_heading,
             module_list,
+            module_row_group,
+            module_rows: Vec::new(),
+            selected_module: None,
             module_details,
             module_status,
             module_address_label,
@@ -620,6 +730,7 @@ impl Ui {
             module_busy: false,
             modules: Vec::new(),
             modules_loaded: false,
+            modules_loading: false,
             folder_label,
             folder_value,
             change,
@@ -665,14 +776,14 @@ impl Ui {
         let right = MARGIN + width;
         self.brand.resize(MARGIN, 17, 43, 43);
         self.title.resize(MARGIN + 53, 21, width - 53, 36);
-        self.modules_tab.resize(MARGIN, 70, 150, 34);
-        self.bars_tab.resize(MARGIN + 158, 70, 150, 34);
-        self.bar_panel.resize(MARGIN, 108, width, height - 108);
-        self.module_panel.resize(MARGIN, 108, width, height - 108);
+        self.tabs.resize(MARGIN, 70, width, height - 90);
+        self.bar_panel.resize(MARGIN, 101, width, height - 121);
+        self.module_panel.resize(MARGIN, 101, width, height - 121);
         self.module_refresh.resize(right - 166, 119, 166, 35);
         self.module_heading.resize(MARGIN, 119, width - 190, 35);
         self.module_list
             .resize(MARGIN, 168, width * 45 / 100, height - 320);
+        self.layout_module_rows();
         self.module_details.resize(
             MARGIN + width * 45 / 100 + 18,
             168,
@@ -792,6 +903,22 @@ impl Ui {
             row.layout(x, y + index as i32 * ROW_HEIGHT, width, columns);
         }
         self.list.redraw();
+    }
+
+    fn layout_module_rows(&mut self) {
+        let x = self.module_list.x() + 1;
+        let y = self.module_list.y() - self.module_list.yposition();
+        let width = self.module_list.w() - SCROLLBAR - 2;
+        self.module_row_group.resize(
+            x,
+            y,
+            width,
+            self.module_rows.len() as i32 * MODULE_ROW_HEIGHT,
+        );
+        for (index, row) in self.module_rows.iter_mut().enumerate() {
+            row.layout(x, y + index as i32 * MODULE_ROW_HEIGHT, width);
+        }
+        self.module_list.redraw();
     }
 
     fn refresh_controls(&mut self) {
@@ -1226,18 +1353,19 @@ impl Ui {
 
     fn handle(&mut self, message: Message) {
         match message {
-            Message::ShowModules => self.show_modules(),
-            Message::ShowBars => self.show_bars(),
+            Message::TabChanged => self.tab_changed(),
             Message::RefreshModules => self.refresh_modules(),
             Message::ModulesLoaded(result) => self.modules_loaded(result),
-            Message::ModuleSelected => self.module_selected(),
+            Message::ModuleSelected(index) => self.module_selected(index),
             Message::ChooseIdentity => self.choose_identity(),
             Message::InstallModule if !self.module_busy => self.begin_module_install(),
             Message::ModuleProgress(status) => self.module_status.set_label(&display(&status)),
             Message::ModuleFinished(result) => {
                 self.module_busy = false;
                 enabled(&mut self.module_refresh, true);
-                self.module_selected();
+                if let Some(index) = self.selected_module {
+                    self.module_selected(index);
+                }
                 self.module_status.set_label(&match result {
                     Ok(()) => "AutoRoot installer completed. Check the module's activation on the handset.".into(),
                     Err(error) => display(&error),
@@ -1601,6 +1729,7 @@ fn main() {
     ui.layout();
     splash.show();
     ui.scan_folder();
+    ui.refresh_modules();
     app::add_timeout3(0.42, move |_| sender.send(Message::Reveal));
     while app.wait() {
         while let Some(message) = receiver.recv() {

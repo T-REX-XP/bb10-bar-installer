@@ -11,7 +11,9 @@ use serde_json::Value;
 
 pub const REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/T-REX-XP/bc-manager/main/registry/registry.json";
+const ICON_BASE: &str = "https://raw.githubusercontent.com/T-REX-XP/bc-manager/main/site/";
 const MAX_REGISTRY: u64 = 1024 * 1024;
+const MAX_ICON: u64 = 128 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct Module {
@@ -26,6 +28,8 @@ pub struct Module {
     pub requirements: Vec<String>,
     pub risk: String,
     pub artifact: Option<Artifact>,
+    pub icon_path: String,
+    pub icon_svg: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,7 +62,32 @@ pub fn fetch_registry() -> Result<Vec<Module>, String> {
     if bytes.len() as u64 > MAX_REGISTRY {
         return Err("Module registry is too large".into());
     }
-    parse_registry(&bytes)
+    let mut modules = parse_registry(&bytes)?;
+    for module in &mut modules {
+        module.icon_svg = fetch_icon(&module.icon_path).or_else(|| fetch_icon("icons/default.svg"));
+    }
+    Ok(modules)
+}
+
+fn fetch_icon(path: &str) -> Option<String> {
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(8))
+        .redirects(0)
+        .build()
+        .get(&format!("{ICON_BASE}{path}"))
+        .call()
+        .ok()?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_ICON + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_ICON {
+        return None;
+    }
+    let svg = String::from_utf8(bytes).ok()?;
+    svg.contains("<svg").then_some(svg)
 }
 
 pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
@@ -103,6 +132,7 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
         {
             return Err("Module registry entry lacks an ID or name".into());
         }
+        let icon_path = icon_path(entry, &id);
         modules.push(Module {
             id,
             name: field("name"),
@@ -115,9 +145,31 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
             requirements: list(entry, "requires"),
             risk: field("risk"),
             artifact,
+            icon_path,
+            icon_svg: None,
         });
     }
     Ok(modules)
+}
+
+fn icon_path(entry: &Value, id: &str) -> String {
+    let candidate = entry["icon"]["path"].as_str().unwrap_or_default();
+    if candidate.starts_with("icons/")
+        && candidate.ends_with(".svg")
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'))
+        && !candidate.contains("..")
+    {
+        candidate.to_owned()
+    } else if id
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        format!("icons/{id}.svg")
+    } else {
+        "icons/default.svg".into()
+    }
 }
 
 fn list(entry: &Value, key: &str) -> Vec<String> {
@@ -296,6 +348,7 @@ mod tests {
         let entries = parse_registry(br#"{"schemaVersion":1,"addons":[{"id":"camera-log","name":"Camera log","state":"source-only","artifact":null}]}"#).unwrap();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].artifact.is_none());
+        assert_eq!(entries[0].icon_path, "icons/camera-log.svg");
     }
 
     #[test]
