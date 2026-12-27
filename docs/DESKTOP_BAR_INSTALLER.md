@@ -2,7 +2,7 @@
 
 The desktop installer lists local BB10 application BARs and sends the selected files to one handset. It uses the stock local update service used by Sachesi. The Rust desktop interface uses FLTK and the Windows release links OpenSSL statically for BB10's legacy TLS. [Sachesi protocol reference](https://github.com/xsacha/Sachesi/blob/465ad3627ef29ec527576d089f5ec4ee5ed98ce7/src/installer.cpp)
 
-The distributions also ship `blackcurrant-barctl` for command-line use and MCP clients. [CLI and MCP guide](DESKTOP_BAR_AUTOMATION.md)
+The release archive contains only the desktop installer executable. The separate CLI/MCP tool can be built from source; see the [CLI and MCP guide](DESKTOP_BAR_AUTOMATION.md).
 
 ## Install packages
 
@@ -10,7 +10,7 @@ Connect the handset by USB with a data cable. Unlock it and allow its USB networ
 
 Extract the distribution and open `blackcurrant-bar-installer.exe` on Windows or run `./blackcurrant-bar-installer` on Linux or macOS. A Linux graphical session needs the X11 and font libraries described below.
 
-1. Copy your BARs or application ZIP into `packages` beside the executable. The installer shows names, versions, sources, availability, and a preview for packages with a supported manifest PNG icon. Choose another folder if you keep packages elsewhere. Refresh after adding or replacing files.
+1. Choose the folder containing your BARs or application ZIP in the installer. The installer shows names, versions, sources, availability, and a preview for packages with a supported manifest PNG icon. Refresh after adding or replacing files.
 2. Check the packages you want to send. New packages start unchecked.
 3. Use the detected handset or enter its USB IPv4 address. Use **Find handset** to repeat USB discovery after plugging the phone in. If the shortlist produces several matches, select the intended device. Click **Install selected**.
 4. Confirm the handset and certificate fingerprint. For first-use trust, use a direct USB link and confirm the address belongs to your phone. Compare with a known fingerprint if available. The tool checks the approved fingerprint before every HTTPS request.
@@ -45,7 +45,7 @@ Bump each changed application's BAR version in its native descriptor before buil
 
 VoLTE has been withdrawn. Release packaging rejects its BAR by manifest identity, including copies renamed or placed inside an input ZIP.
 
-To package an installer with the same application set, pass the target platform and its built executable. The Linux archive preserves the executable permission.
+To package the desktop installer, pass the target platform and its built executable. The resulting archive contains only that executable. The Linux and macOS archives preserve executable permission.
 
 ```sh
 python package_distro.py \
@@ -53,7 +53,7 @@ python package_distro.py \
   --packages dist/my-apps --output dist/blackcurrant-linux
 ```
 
-Use `windows-x64` and the Windows EXE path for a Windows ZIP, or `macos-arm64` for a macOS tarball. Pass `--licenses` with the directory of third-party notices when packaging a distributable build. Omit `--packages` for the installer with an empty `packages` folder.
+Use `windows-x64` and the Windows EXE path for a Windows ZIP, or `macos-arm64` for a macOS tarball. The packer can still make a separate application bundle with `--packages`; it does not place that bundle inside the installer archive.
 
 ## Build from source
 

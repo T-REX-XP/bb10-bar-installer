@@ -245,8 +245,6 @@ def output_archive(path, platform):
 def package(args):
     if bool(args.binary) != bool(args.platform):
         raise ValueError("--platform and --binary must be used together")
-    if args.cli_binary and (not args.binary or not args.cli_binary.is_file() or linked(args.cli_binary)):
-        raise ValueError("--cli-binary requires a regular CLI executable and the desktop installer")
     output = args.output.resolve()
     packages = args.packages.absolute() if args.packages else None
     if packages and output.is_relative_to(packages.resolve()):
@@ -267,19 +265,6 @@ def package(args):
             distro = staging / f"{BRAND}-{args.platform}.{extension}"
             with output_archive(distro, args.platform) as add:
                 add(executable, args.binary, 0o755)
-                if args.cli_binary:
-                    cli_name = "blackcurrant-barctl" + (".exe" if args.platform == "windows-x64" else "")
-                    add(cli_name, args.cli_binary, 0o755)
-                    add("AUTOMATION.md", Path(__file__).resolve().parent / "docs/DESKTOP_BAR_AUTOMATION.md", 0o644)
-                add("packages/", None, 0o755)
-                if count:
-                    add(f"packages/{APP_BUNDLE}", bundle, 0o644)
-                add("HOW-TO.md", Path(__file__).resolve().parent / "docs/DESKTOP_BAR_INSTALLER.md", 0o644)
-                if args.licenses:
-                    for notice in sorted(args.licenses.rglob("*")):
-                        if notice.is_file() and not linked(notice):
-                            name = safe_name(notice.relative_to(args.licenses).as_posix())
-                            add(f"licenses/{name.as_posix()}", notice, 0o644)
             artifacts.append(distro)
         checksum = staging / "SHA256SUMS"
         with checksum.open("w", encoding="ascii", newline="\n") as sums:
@@ -296,10 +281,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("windows-x64", "linux-x64", "macos-arm64"))
     parser.add_argument("--binary", type=Path)
-    parser.add_argument("--cli-binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--packages", type=Path)
-    parser.add_argument("--licenses", type=Path)
     parser.add_argument("--previous-bundle", type=Path, help="Require a version bump for each changed BAR")
     args = parser.parse_args()
     try:

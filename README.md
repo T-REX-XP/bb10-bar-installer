@@ -17,12 +17,12 @@ On Windows, append `.exe` to the smoke test path. See [desktop instructions](doc
 
 ## Distributions
 
-The [release workflow](.github/workflows/release.yml) tests and builds on Linux x64, Windows x64 and macOS arm64. Pushes to `main` and manual workflow runs publish three platform archives and `SHA256SUMS` with the version `2026.12.27.<GitHub run number>`. Pull requests build artifacts without publishing a release. The archive includes the desktop executable, CLI executable, instructions and an empty `packages` directory. Add ordinary application BARs separately.
+The [release workflow](.github/workflows/release.yml) tests and builds on Linux x64, Windows x64 and macOS arm64. Pushes to `main` and manual workflow runs publish three platform archives and `SHA256SUMS` with the version `2026.12.27.<GitHub run number>`. Pull requests build artifacts without publishing a release. Each archive contains one desktop installer executable. The CLI remains available from source.
 
 To package locally, run:
 
 ```sh
-python package_distro.py --platform linux-x64 --binary target/release/bb10-bar-installer --cli-binary target/release/blackcurrant-barctl --output dist
+python package_distro.py --platform linux-x64 --binary target/release/bb10-bar-installer --output dist
 ```
 
 Choose `windows-x64` or `macos-arm64` for the other platforms. Optional `--packages PATH` bundles distributable application BARs. The packer checks their manifests and can compare BAR version bumps against `--previous-bundle PATH`.

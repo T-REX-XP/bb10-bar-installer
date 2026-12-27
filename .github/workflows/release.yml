@@ -41,11 +41,22 @@ jobs:
       - name: Smoke test CLI and MCP
         shell: bash
         run: python test_automation.py "target/debug/blackcurrant-barctl${{ matrix.exe }}"
-      - name: Build release executables
-        run: cargo build --locked --release --bins
+      - name: Build desktop installer
+        run: cargo build --locked --release --bin bb10-bar-installer
       - name: Package distribution
         shell: bash
-        run: python package_distro.py --platform '${{ matrix.platform }}' --binary 'target/release/bb10-bar-installer${{ matrix.exe }}' --cli-binary 'target/release/blackcurrant-barctl${{ matrix.exe }}' --output dist
+        run: python package_distro.py --platform '${{ matrix.platform }}' --binary 'target/release/bb10-bar-installer${{ matrix.exe }}' --output dist
+      - name: Verify archive has only the installer
+        shell: bash
+        run: |
+          python - "${{ matrix.platform }}" "${{ matrix.exe }}" <<'PY'
+          import pathlib, sys, tarfile, zipfile
+          platform, suffix = sys.argv[1:]
+          archive = pathlib.Path('dist') / ('blackcurrant-bar-installer-' + platform + ('.zip' if suffix else '.tar.gz'))
+          with zipfile.ZipFile(archive) if suffix else tarfile.open(archive, 'r:gz') as package:
+              names = package.namelist() if suffix else package.getnames()
+          assert names == ['blackcurrant-bar-installer' + suffix], names
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.platform }}

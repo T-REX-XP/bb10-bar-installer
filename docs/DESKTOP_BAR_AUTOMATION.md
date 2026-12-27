@@ -1,7 +1,7 @@
 # BlackCurrant BAR automation
 
-The platform distributions include `blackcurrant-barctl` beside the desktop
-installer. The CLI writes JSON lines to stdout and errors or terminal prompts to
+Build `blackcurrant-barctl` from source when command-line or MCP access is needed.
+The CLI writes JSON lines to stdout and errors or terminal prompts to
 stderr. Exit status zero means the command completed. An installation exits
 nonzero on a rejected or unconfirmed batch. The CLI also builds without FLTK.
 
