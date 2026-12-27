@@ -21,7 +21,7 @@ jobs:
           - os: windows-2022
             platform: windows-x64
             exe: .exe
-          - os: macos-15-arm64
+          - os: macos-15
             platform: macos-arm64
             exe: ''
     runs-on: ${{ matrix.os }}
