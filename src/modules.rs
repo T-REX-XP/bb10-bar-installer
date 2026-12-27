@@ -21,6 +21,8 @@ pub struct Module {
     pub version: String,
     pub package_id: String,
     pub state: String,
+    pub firmware: Vec<String>,
+    pub devices: Vec<String>,
     pub requirements: Vec<String>,
     pub risk: String,
     pub artifact: Option<Artifact>,
@@ -97,7 +99,7 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
         let package_id = field("packageId");
         if id.is_empty()
             || field("name").is_empty()
-            || (state == "installable" && package_id.is_empty())
+            || (state == "installable" && !safe_package_id(&package_id))
         {
             return Err("Module registry entry lacks an ID or name".into());
         }
@@ -108,18 +110,31 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
             version: field("version"),
             package_id,
             state,
-            requirements: entry["requires"].as_array().map_or_else(Vec::new, |items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            }),
+            firmware: list(entry, "firmware"),
+            devices: list(entry, "devices"),
+            requirements: list(entry, "requires"),
             risk: field("risk"),
             artifact,
         });
     }
     Ok(modules)
+}
+
+fn list(entry: &Value, key: &str) -> Vec<String> {
+    entry[key].as_array().map_or_else(Vec::new, |items| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn safe_package_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 pub fn install(
@@ -243,6 +258,9 @@ fn inspect_autoroot(path: &Path, expected_id: &str) -> Result<(), String> {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         if entry.encrypted()
             || entry.is_symlink()
+            || entry.name().starts_with('/')
+            || entry.name().contains('\\')
+            || entry.name().contains(':')
             || entry
                 .name()
                 .split('/')

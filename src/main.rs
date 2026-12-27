@@ -25,7 +25,7 @@ use fltk::{
 use catalog::{Catalog, CatalogItem};
 use device::{Handset, InstallEvent};
 
-const APP_TITLE: &str = "BlackCurrant BAR Installer";
+const APP_TITLE: &str = "BlackCurrant Installer";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/blackcurrant.png");
 const SHELL: Color = Color::from_hex(0xf6f7fa);
 const WHITE: Color = Color::White;
@@ -342,11 +342,13 @@ impl Ui {
             "Source only · no installable artifact has been published."
         };
         self.module_details.set_label(&display(&format!(
-            "{}\nVersion {} · {}\n\n{}\n\nRequires: {}\n\nRisk: {}\n\n{}",
+            "{}\nVersion {} · {}\n\n{}\n\nFirmware: {}\nDevices: {}\nRequires: {}\n\nRisk: {}\n\n{}",
             module.name,
             module.version,
             module.state,
             module.summary,
+            module.firmware.join(", "),
+            module.devices.join(", "),
             module.requirements.join(", "),
             module.risk,
             availability,
@@ -394,11 +396,13 @@ impl Ui {
         dialog::message_title("Confirm AutoRoot installation");
         if dialog::choice2_default(
             &format!(
-                "Install {} {} on {}?\n\n{}\n\nRequires: {}\n\nSHA-256: {}\n\nThe handset must already have AutoRoot v4 and trusted root SSH. The SSH host key must already be known on this computer.",
+                "Install {} {} on {}?\n\n{}\n\nFirmware: {}\nDevices: {}\nRequires: {}\n\nSHA-256: {}\n\nConfirm that this handset matches the listed firmware and device. AutoRoot v4 and a trusted root SSH host key must already be set up.",
                 display(&module.name),
                 display(&module.version),
                 address,
                 display(&module.risk),
+                display(&module.firmware.join(", ")),
+                display(&module.devices.join(", ")),
                 display(&module.requirements.join(", ")),
                 artifact.sha256,
             ),
