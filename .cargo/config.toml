@@ -1,0 +1,5 @@
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-static"]
+
+[env]
+CFLTK_BUNDLE_URL_PREFIX = "https://github.com/MoAlyousef/cfltk/releases/download/1.5.24"
