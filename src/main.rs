@@ -1083,7 +1083,7 @@ impl Ui {
         chooser.set_title("Choose application BAR file");
         chooser.set_filter("BAR files\t*.bar");
         if let Some(parent) = self.folder.parent().filter(|parent| parent.is_dir()) {
-            let _ = chooser.set_directory(parent);
+            let _ = chooser.set_directory(&parent.to_path_buf());
         }
         match chooser.try_show() {
             Ok(FileDialogAction::Success) => {
