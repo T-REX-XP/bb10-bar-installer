@@ -86,6 +86,20 @@ pub fn default_folder() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("packages"))
 }
 
+/// Inspect one user-selected application BAR without scanning its parent folder.
+pub fn single_bar(path: &Path) -> Result<Catalog, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("Cannot read BAR file {}: {error}", path.display()))?;
+    if !metadata.is_file() || is_link(&metadata) || extension(path) != "bar" {
+        return Err("Choose a regular .bar file".into());
+    }
+    Ok(Catalog {
+        items: vec![CatalogItem::from_bar(path, path.display().to_string())],
+        warnings: Vec::new(),
+        temporary: None,
+    })
+}
+
 pub fn scan(folder: &Path) -> Result<Catalog, String> {
     let metadata = fs::symlink_metadata(folder).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -483,6 +497,18 @@ mod tests {
         assert_ne!(paths[0], paths[1]);
         drop(catalog);
         assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn inspects_only_the_selected_bar_file() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("selected.bar");
+        fs::write(&selected, sample_bar()).unwrap();
+        fs::write(root.path().join("other.bar"), sample_bar()).unwrap();
+        let catalog = single_bar(&selected).unwrap();
+        assert_eq!(catalog.items.len(), 1);
+        assert_eq!(catalog.items[0].package.as_ref().unwrap().path, selected);
+        assert!(single_bar(&root.path().join("other.zip")).is_err());
     }
 
     #[test]

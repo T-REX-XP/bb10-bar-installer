@@ -552,39 +552,41 @@ impl Ui {
         tabs.begin();
         let mut bar_panel = Group::new(MARGIN, 101, 904, 599, "BAR installer");
         bar_panel.begin();
-        let folder_label = text("Package folder", 13, MUTED, Font::HelveticaBold);
-        let mut folder_value = text("", 14, INK, Font::Helvetica);
+        let folder_label = text("BAR file", 13, MUTED, Font::HelveticaBold);
+        let mut folder_value = text("  No BAR selected", 14, INK, Font::Helvetica);
         folder_value.set_frame(FrameType::DownBox);
         folder_value.set_color(WHITE);
         let change = action(
-            "Change folder…",
+            "Choose BAR…",
             include_bytes!("../assets/actions/folder.png"),
             false,
             sender,
             || Message::ChangeFolder,
         );
         let refresh = action(
-            "Refresh",
+            "Recheck",
             include_bytes!("../assets/actions/refresh.png"),
             false,
             sender,
             || Message::Refresh,
         );
-        let package_label = text("Packages", 18, INK, Font::HelveticaBold);
-        let select_all = action(
+        let package_label = text("Selected BAR", 18, INK, Font::HelveticaBold);
+        let mut select_all = action(
             "Select all",
             include_bytes!("../assets/actions/check.png"),
             false,
             sender,
             || Message::SelectAll,
         );
-        let clear = action(
+        let mut clear = action(
             "Clear selection",
             include_bytes!("../assets/actions/clear.png"),
             false,
             sender,
             || Message::ClearSelection,
         );
+        select_all.hide();
+        clear.hide();
         let list_border = fill(BORDER);
         let header_band = fill(HOVER);
         let column_labels = ["Package", "Version", "Source", "Result"]
@@ -630,10 +632,11 @@ impl Ui {
             INK,
             Font::HelveticaBold,
         );
-        let mut summary = text("0 selected", 14, MUTED, Font::Helvetica);
+        let mut summary = text("", 14, MUTED, Font::Helvetica);
         summary.set_align(Align::Inside | Align::Right | Align::Clip);
+        summary.hide();
         let mut install = action(
-            "Install selected",
+            "Install BAR",
             include_bytes!("../assets/actions/install.png"),
             true,
             sender,
@@ -758,7 +761,7 @@ impl Ui {
             progress_track,
             progress_fill,
             progress: None,
-            folder: catalog::default_folder(),
+            folder: PathBuf::new(),
             catalog: None,
             rows: Vec::new(),
             batch: Vec::new(),
@@ -814,8 +817,7 @@ impl Ui {
         let clear_width = secondary_width(&self.clear);
         let select_width = secondary_width(&self.select_all);
         let select_left = right - clear_width - CONTROL_GAP - select_width;
-        self.package_label
-            .resize(MARGIN, 193, select_left - CONTROL_GAP - MARGIN, 34);
+        self.package_label.resize(MARGIN, 193, width, 34);
         self.select_all.resize(select_left, 193, select_width, 34);
         self.clear.resize(right - clear_width, 193, clear_width, 34);
 
@@ -1022,7 +1024,8 @@ impl Ui {
         match result {
             Ok(handsets) if handsets.is_empty() => {
                 self.detected_address = None;
-                self.set_handset_info("No USB handset found");
+                self.set_handset_info("No USB handset found · Check USB data connection");
+                self.handset_info.set_tooltip("Unlock the handset, enable its USB network connection, and try Find handset again. You can also enter its USB IPv4 address manually.");
             }
             Ok(mut handsets) => {
                 let handset = if handsets.len() == 1 {
@@ -1076,14 +1079,17 @@ impl Ui {
     }
 
     fn choose_folder(&mut self) {
-        let mut chooser = FileDialog::new(FileDialogType::BrowseDir);
-        chooser.set_title("Choose package folder");
-        let _ = chooser.set_directory(&self.folder);
+        let mut chooser = FileDialog::new(FileDialogType::BrowseFile);
+        chooser.set_title("Choose application BAR file");
+        chooser.set_filter("BAR files\t*.bar");
+        if let Some(parent) = self.folder.parent().filter(|parent| parent.is_dir()) {
+            let _ = chooser.set_directory(parent);
+        }
         match chooser.try_show() {
             Ok(FileDialogAction::Success) => {
-                let folder = chooser.filename();
-                if !folder.as_os_str().is_empty() {
-                    self.folder = folder;
+                let file = chooser.filename();
+                if !file.as_os_str().is_empty() {
+                    self.folder = file;
                     self.scan_folder();
                 }
             }
@@ -1093,8 +1099,15 @@ impl Ui {
     }
 
     fn scan_folder(&mut self) {
-        let folder = self.folder.clone();
-        let displayed = display(&folder.to_string_lossy());
+        let file = self.folder.clone();
+        if file.as_os_str().is_empty() {
+            self.show_empty(
+                "Choose a BAR file",
+                "Select an application BAR to install on the handset.",
+            );
+            return;
+        }
+        let displayed = display(&file.to_string_lossy());
         self.folder_value.set_label(&format!("  {displayed}"));
         self.folder_value.set_tooltip(&displayed);
         self.batch.clear();
@@ -1102,15 +1115,15 @@ impl Ui {
         self.row_group.clear();
         self.rows.clear();
         self.layout_rows();
-        self.package_label.set_label("Packages");
+        self.package_label.set_label("Selected BAR");
         self.show_empty(
-            "Reading package folder…",
-            "Checking the available application BARs.",
+            "Checking BAR file…",
+            "Validating the selected application BAR.",
         );
-        if !self.start_worker("Reading package folder…", move |sender| {
-            sender.send(Message::Scanned(catalog::scan(&folder)));
+        if !self.start_worker("Checking BAR file…", move |sender| {
+            sender.send(Message::Scanned(catalog::single_bar(&file)));
         }) {
-            self.show_empty("Could not scan this folder", "Use Refresh to try again.");
+            self.show_empty("Could not check this BAR", "Use Recheck to try again.");
         }
     }
 
@@ -1118,8 +1131,8 @@ impl Ui {
         self.catalog = match result {
             Ok(catalog) => Some(catalog),
             Err(error) => {
-                self.show_empty("Package folder unavailable", &display(&error));
-                self.set_status("Choose a package folder or refresh to try again.");
+                self.show_empty("BAR file unavailable", &display(&error));
+                self.set_status("Choose another BAR file or use Recheck.");
                 self.set_busy(false);
                 self.maybe_start_discovery();
                 return;
@@ -1136,12 +1149,9 @@ impl Ui {
             .filter(|item| item.package.is_some())
             .count();
         let warnings = catalog.warnings.clone();
-        self.package_label.set_label(&format!("Packages ({count})"));
+        self.package_label.set_label("Selected BAR");
         if count == 0 {
-            self.show_empty(
-                "No packages found",
-                "Add BAR files to this folder, then click Refresh.",
-            );
+            self.show_empty("No BAR selected", "Choose an application BAR file.");
         } else {
             self.empty_title.hide();
             self.empty_detail.hide();
@@ -1152,6 +1162,12 @@ impl Ui {
                 .enumerate()
                 .map(|(index, item)| Row::new(index, item, self.sender))
                 .collect();
+            if let Some(row) = self.rows.first_mut() {
+                row.set_selected(true);
+                if let Some(check) = &mut row.check {
+                    check.hide();
+                }
+            }
             self.row_group.end();
         }
         self.layout_rows();
@@ -1171,11 +1187,9 @@ impl Ui {
                     .join("\n"),
             );
         } else if count > 0 && available == 0 {
-            self.set_status(
-                "This folder has no installable application BARs. Review the Result column.",
-            );
+            self.set_status("This BAR cannot be installed. Review the Result column.");
         } else if count > 0 {
-            self.set_status("Select the packages to send and enter the handset’s USB address.");
+            self.set_status("Enter or find the handset’s USB address, then install the BAR.");
         } else {
             self.set_status("");
         }
@@ -1727,8 +1741,12 @@ fn main() {
     let mut ui = Ui::new(sender);
     let mut splash = splash_screen();
     ui.layout();
+    ui.refresh_controls();
     splash.show();
-    ui.scan_folder();
+    ui.show_empty(
+        "Choose a BAR file",
+        "Select an application BAR to install on the handset.",
+    );
     ui.refresh_modules();
     app::add_timeout3(0.42, move |_| sender.send(Message::Reveal));
     while app.wait() {

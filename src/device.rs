@@ -412,6 +412,7 @@ fn discovery_candidates<'a>(
     let addresses: Vec<_> = addresses.into_iter().collect();
     let own_addresses: BTreeSet<_> = addresses.iter().map(|(_, ip, _)| *ip).collect();
     let mut ranked = BTreeSet::new();
+    let has_link_local = addresses.iter().any(|(_, ip, _)| ip.is_link_local());
     for (name, ip, netmask) in addresses {
         let name = name.to_ascii_lowercase();
         let usb = name.contains("blackberry")
@@ -426,6 +427,17 @@ fn discovery_candidates<'a>(
             && !own_addresses.contains(&peer)
         {
             ranked.insert((!usb, peer));
+        }
+    }
+    if has_link_local {
+        // Windows often calls the BlackBerry adapter "Local Area Connection".
+        // Its APIPA host address is not necessarily adjacent to the handset's
+        // usual USB address, so try those known peers as well.
+        for last in 1..=3 {
+            let peer = Ipv4Addr::new(169, 254, 0, last);
+            if !own_addresses.contains(&peer) {
+                ranked.insert((false, peer));
+            }
         }
     }
     let mut seen = BTreeSet::new();
@@ -1071,6 +1083,9 @@ mod tests {
         assert_eq!(
             candidates,
             [
+                ip(169, 254, 0, 1),
+                ip(169, 254, 0, 2),
+                ip(169, 254, 0, 3),
                 ip(169, 254, 5, 64),
                 ip(172, 16, 3, 4),
                 ip(172, 16, 3, 128),
@@ -1086,8 +1101,8 @@ mod tests {
         let named = ("Remote NDIS", Ipv4Addr::new(192, 168, 50, 5), standard);
         let candidates = discovery_candidates(link_local.chain([named]));
         assert_eq!(candidates.len(), MAX_DISCOVERY_CANDIDATES);
-        assert_eq!(candidates[0], Ipv4Addr::new(192, 168, 50, 4));
-        assert_eq!(candidates[7], Ipv4Addr::new(169, 254, 6, 1));
+        assert_eq!(candidates[0], Ipv4Addr::new(169, 254, 0, 1));
+        assert!(candidates.contains(&Ipv4Addr::new(192, 168, 50, 4)));
     }
 
     #[test]

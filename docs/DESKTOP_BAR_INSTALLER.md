@@ -1,30 +1,29 @@
 # BlackCurrant BAR Installer
 
-The desktop installer lists local BB10 application BARs and sends the selected files to one handset. It uses the stock local update service used by Sachesi. The Rust desktop interface uses FLTK and the Windows release links OpenSSL statically for BB10's legacy TLS. [Sachesi protocol reference](https://github.com/xsacha/Sachesi/blob/465ad3627ef29ec527576d089f5ec4ee5ed98ce7/src/installer.cpp)
+The BAR tab installs one user-selected BB10 application BAR on a handset. It uses the stock local update service used by Sachesi. The Rust desktop interface uses FLTK and the Windows release links OpenSSL statically for BB10's legacy TLS. [Sachesi protocol reference](https://github.com/xsacha/Sachesi/blob/465ad3627ef29ec527576d089f5ec4ee5ed98ce7/src/installer.cpp)
 
 The release archive contains only the desktop installer executable. The separate CLI/MCP tool can be built from source; see the [CLI and MCP guide](DESKTOP_BAR_AUTOMATION.md).
 
-## Install packages
+## Install a BAR
 
 Connect the handset by USB with a data cable. Unlock it and allow its USB network connection. The host needs a working driver for the handset's USB network interface.
 
 Extract the distribution and open `blackcurrant-bar-installer.exe` on Windows or run `./blackcurrant-bar-installer` on Linux or macOS. A Linux graphical session needs the X11 and font libraries described below.
 
-1. Choose the folder containing your BARs or application ZIP in the installer. The installer shows names, versions, sources, availability, and a preview for packages with a supported manifest PNG icon. Refresh after adding or replacing files.
-2. Check the packages you want to send. New packages start unchecked.
-3. Use the detected handset or enter its USB IPv4 address. Use **Find handset** to repeat USB discovery after plugging the phone in. If the shortlist produces several matches, select the intended device. Click **Install selected**.
-4. Confirm the handset and certificate fingerprint. For first-use trust, use a direct USB link and confirm the address belongs to your phone. Compare with a known fingerprint if available. The tool checks the approved fingerprint before every HTTPS request.
-5. If the handset requests a password, enter it when prompted. A handset that grants access without a password continues automatically. The tool uses one challenge response per install attempt. If login fails, check the handset before trying again.
-6. The installer checks the handset's installed package IDs and versions before uploading. **Install updates** skips equal or newer installed versions. **Reinstall same version** submits equal versions as well. The handset still decides whether it accepts the BAR. If the inventory check fails, the installer stops before uploading.
-7. Follow the active package in the progress area. The upload bar advances as bytes are sent, and installation progress comes from the handset. **Installed** means the device acknowledged the package and the batch. **Unconfirmed** means a request was sent but the installer could not verify the outcome. Check the phone before attempting that package again. **Not submitted** means the batch stopped before its upload began.
+1. Open **BAR installer** and click **Choose BAR…** to select one `.bar` file. The installer shows its name, version and validation result. Use **Recheck** if that file changes.
+2. Use the detected handset or enter its USB IPv4 address. Use **Find handset** to repeat USB discovery after plugging the phone in. Discovery checks the usual `169.254.0.1`–`169.254.0.3` peers as well as adapter-derived peers. If multiple handsets respond, select the intended device. Click **Install BAR**.
+3. Confirm the handset and certificate fingerprint. For first-use trust, use a direct USB link and confirm the address belongs to your phone. Compare with a known fingerprint if available. The tool checks the approved fingerprint before every HTTPS request.
+4. If the handset requests a password, enter it when prompted. A handset that grants access without a password continues automatically. The tool uses one challenge response per install attempt. If login fails, check the handset before trying again.
+5. The installer checks the handset's installed package ID and version before uploading. **Install updates** skips an equal or newer installed version. **Reinstall same version** submits an equal version as well. The handset still decides whether it accepts the BAR. If the inventory check fails, the installer stops before uploading.
+6. Follow progress from the handset. **Installed** means the device acknowledged the BAR. **Unconfirmed** means a request was sent but the installer could not verify the outcome. Check the phone before trying again.
 
-This tool installs ordinary application BARs only. BlackCurrant add-on packages are native installer ZIPs and require the firmware project's separate installation workflow.
+The BAR tab installs ordinary application BARs only. The Online modules tab handles registry add-ons separately.
 
 ## Supported input
 
-Use ordinary, device-compatible application BARs from a trusted source. You can group them in subfolders or plain ZIP bundles. The list shows the source of each BAR, including the archive and member name for bundled files. It uses the icon declared in the BAR manifest when available and a generic package icon otherwise. The tool submits the original BAR bytes. The handset enforces signature, version and package policy. One BAR per package ID can be selected in a batch.
+Use an ordinary, device-compatible application BAR from a trusted source. The tool submits the original BAR bytes. The handset enforces signature, version and package policy.
 
-The list identifies AutoRoot add-ons as unsupported. Their ZIP recipes and service configuration require the firmware add-on workflow. Firmware, radio and system-patch BARs are also unavailable for selection.
+AutoRoot ZIPs and firmware, radio, or system-patch BARs are unavailable in the BAR tab.
 
 Automatic discovery tries a short list of likely peers on USB-named and IPv4 link-local adapters. It reads passive device information and the certificate fingerprint. Authentication starts only after the user confirms the target for an installation. Manual IPv4 entry covers USB configurations outside the shortlist.
 
@@ -39,7 +38,7 @@ python package_distro.py \
   --packages dist/my-apps --output dist/app-bundle
 ```
 
-The output contains `blackcurrant-app-bundle.zip` and `SHA256SUMS`. Copy the ZIP into the installer's `packages` directory and refresh. The packer validates application metadata and retains the original BAR bytes. The handset verifies the signatures and install policy.
+The output contains `blackcurrant-app-bundle.zip` and `SHA256SUMS` for separate distribution. The desktop BAR tab accepts one `.bar` file at a time.
 
 Bump each changed application's BAR version in its native descriptor before building and signing. Pass `--previous-bundle /path/to/previous/blackcurrant-app-bundle.zip` when packaging a release to reject changed BARs with the same or a lower version.
 
