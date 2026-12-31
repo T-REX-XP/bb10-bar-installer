@@ -24,6 +24,7 @@ use fltk::{
 
 use catalog::{Catalog, CatalogItem};
 use device::{Handset, InstallEvent};
+use modules::MODULE_ICON_SIZE;
 
 const APP_TITLE: &str = "BlackCurrant Installer";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/blackcurrant.png");
@@ -230,19 +231,18 @@ impl ModuleRow {
         let mut group = Group::default();
         group.begin();
         let band = fill(WHITE);
-        let mut icon = Frame::default();
-        if let Some(svg) = &module.icon_svg {
-            if let Ok(mut image) = SvgImage::from_data(svg) {
-                image.scale(48, 48, true, true);
-                icon.set_image(Some(image));
+        let icon = match &module.icon {
+            Some(modules::ModuleIcon::Png(icon)) => {
+                RgbImage::new(&icon.rgba, icon.width, icon.height, ColorDepth::Rgba8)
+                    .ok()
+                    .map(|image| image_mark(image, MODULE_ICON_SIZE))
             }
+            Some(modules::ModuleIcon::Svg(svg)) => SvgImage::from_data(svg)
+                .ok()
+                .map(|image| image_mark(image, MODULE_ICON_SIZE)),
+            None => None,
         }
-        if icon.image().is_none() {
-            if let Ok(mut image) = PngImage::from_data(BRAND_PNG) {
-                image.scale(48, 48, true, true);
-                icon.set_image(Some(image));
-            }
-        }
+        .unwrap_or_else(|| brand_mark(MODULE_ICON_SIZE));
         let name = text(&display(&module.name), 15, INK, Font::HelveticaBold);
         let mut summary = text(&display(&module.summary), 13, MUTED, Font::Helvetica);
         summary.set_align(Align::Inside | Align::Left | Align::Wrap);
@@ -284,7 +284,8 @@ impl ModuleRow {
     fn layout(&mut self, x: i32, y: i32, width: i32) {
         self.group.resize(x, y, width, MODULE_ROW_HEIGHT);
         self.band.resize(x, y, width, MODULE_ROW_HEIGHT);
-        self.icon.resize(x + 13, y + 18, 48, 48);
+        self.icon
+            .resize(x + 13, y + 18, MODULE_ICON_SIZE, MODULE_ICON_SIZE);
         self.name.resize(x + 75, y + 9, width - 179, 24);
         self.summary.resize(x + 75, y + 34, width - 94, 38);
         self.version.resize(x + width - 97, y + 10, 87, 22);

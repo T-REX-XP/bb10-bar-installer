@@ -9,9 +9,12 @@ use std::{
 
 use serde_json::Value;
 
-pub const REGISTRY_URL: &str =
-    "https://raw.githubusercontent.com/T-REX-XP/bc-manager/main/registry/registry.json";
-const ICON_BASE: &str = "https://raw.githubusercontent.com/T-REX-XP/bc-manager/main/site/";
+use crate::bar::{PackageIcon, decode_icon};
+
+pub const REGISTRY_URL: &str = "https://t-rex-xp.github.io/bc-manager/registry.json";
+pub const MODULE_ICON_SIZE: i32 = 48;
+const ICON_BASE: &str = "https://t-rex-xp.github.io/bc-manager/";
+const DEFAULT_ICON: &str = "icons/default.svg";
 const MAX_REGISTRY: u64 = 1024 * 1024;
 const MAX_ICON: u64 = 128 * 1024;
 
@@ -29,7 +32,13 @@ pub struct Module {
     pub risk: String,
     pub artifact: Option<Artifact>,
     pub icon_path: String,
-    pub icon_svg: Option<String>,
+    pub icon: Option<ModuleIcon>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ModuleIcon {
+    Png(PackageIcon),
+    Svg(String),
 }
 
 #[derive(Clone, Debug)]
@@ -46,10 +55,11 @@ pub struct RootConnection {
 }
 
 pub fn fetch_registry() -> Result<Vec<Module>, String> {
-    let response = ureq::AgentBuilder::new()
+    let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
         .redirects(0)
-        .build()
+        .build();
+    let response = agent
         .get(REGISTRY_URL)
         .call()
         .map_err(|error| format!("Could not fetch module registry: {error}"))?;
@@ -64,17 +74,16 @@ pub fn fetch_registry() -> Result<Vec<Module>, String> {
     }
     let mut modules = parse_registry(&bytes)?;
     for module in &mut modules {
-        module.icon_svg = fetch_icon(&module.icon_path).or_else(|| fetch_icon("icons/default.svg"));
+        module.icon =
+            fetch_icon(&agent, &module.icon_path).or_else(|| fetch_icon(&agent, DEFAULT_ICON));
     }
     Ok(modules)
 }
 
-fn fetch_icon(path: &str) -> Option<String> {
-    let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(8))
-        .redirects(0)
-        .build()
+fn fetch_icon(agent: &ureq::Agent, path: &str) -> Option<ModuleIcon> {
+    let response = agent
         .get(&format!("{ICON_BASE}{path}"))
+        .timeout(Duration::from_secs(8))
         .call()
         .ok()?;
     let mut bytes = Vec::new();
@@ -86,8 +95,15 @@ fn fetch_icon(path: &str) -> Option<String> {
     if bytes.len() as u64 > MAX_ICON {
         return None;
     }
+    parse_icon(path, bytes)
+}
+
+fn parse_icon(path: &str, bytes: Vec<u8>) -> Option<ModuleIcon> {
+    if path.ends_with(".png") {
+        return decode_icon(&bytes, MODULE_ICON_SIZE as usize).map(ModuleIcon::Png);
+    }
     let svg = String::from_utf8(bytes).ok()?;
-    svg.contains("<svg").then_some(svg)
+    svg.contains("<svg").then_some(ModuleIcon::Svg(svg))
 }
 
 pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
@@ -146,7 +162,7 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
             risk: field("risk"),
             artifact,
             icon_path,
-            icon_svg: None,
+            icon: None,
         });
     }
     Ok(modules)
@@ -155,7 +171,7 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<Module>, String> {
 fn icon_path(entry: &Value, id: &str) -> String {
     let candidate = entry["icon"]["path"].as_str().unwrap_or_default();
     if candidate.starts_with("icons/")
-        && candidate.ends_with(".svg")
+        && (candidate.ends_with(".png") || candidate.ends_with(".svg"))
         && candidate
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'))
@@ -168,7 +184,7 @@ fn icon_path(entry: &Value, id: &str) -> String {
     {
         format!("icons/{id}.svg")
     } else {
-        "icons/default.svg".into()
+        DEFAULT_ICON.into()
     }
 }
 
@@ -342,6 +358,62 @@ fn inspect_autoroot(path: &Path, expected_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_png_icon_is_used_and_decoded() {
+        let entries = parse_registry(
+            br#"{"schemaVersion":1,"addons":[{"id":"appworld","name":"BlackBerry World","icon":{"path":"icons/world.png"}}]}"#,
+        )
+        .unwrap();
+        let path = &entries[0].icon_path;
+        assert_eq!(path, "icons/world.png");
+        let png = include_bytes!("../assets/actions/refresh.png");
+        assert!(matches!(
+            parse_icon(path, png.to_vec()),
+            Some(ModuleIcon::Png(_))
+        ));
+        assert!(parse_icon(path, b"not a PNG".to_vec()).is_none());
+    }
+
+    #[test]
+    fn registry_png_downsampling_preserves_thin_detail_and_transparency() {
+        let mut png = Vec::new();
+        {
+            let mut encoding = png::Encoder::new(&mut png, 128, 128);
+            encoding.set_color(png::ColorType::Rgba);
+            let mut writer = encoding.write_header().unwrap();
+            let pixels = [255, 0, 0, 255, 0, 0, 255, 0].repeat(128 * 64);
+            writer.write_image_data(&pixels).unwrap();
+        }
+
+        let Some(ModuleIcon::Png(icon)) = parse_icon("icons/test.png", png) else {
+            panic!("expected a decoded PNG icon");
+        };
+        assert_eq!(
+            (icon.width, icon.height),
+            (MODULE_ICON_SIZE, MODULE_ICON_SIZE)
+        );
+        let center = ((icon.height / 2 * icon.width) + icon.width / 2) as usize * 4;
+        let pixel = &icon.rgba[center..center + 4];
+        assert_eq!(&pixel[..3], &[255, 0, 0]);
+        assert!((120..=135).contains(&pixel[3]));
+    }
+
+    #[test]
+    fn registry_icon_paths_stay_under_icons() {
+        let entry = serde_json::json!({"icon": {"path": "icons/../world.png"}});
+        assert_eq!(icon_path(&entry, "appworld"), "icons/appworld.svg");
+        let entry = serde_json::json!({"icon": {"path": "icons/world.svg"}});
+        let path = icon_path(&entry, "appworld");
+        assert_eq!(path, "icons/world.svg");
+        assert!(matches!(
+            parse_icon(
+                &path,
+                br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec()
+            ),
+            Some(ModuleIcon::Svg(_))
+        ));
+    }
 
     #[test]
     fn source_only_entry_cannot_be_installed() {

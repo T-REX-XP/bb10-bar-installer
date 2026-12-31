@@ -20,7 +20,7 @@ const FIELDS: [&str; 8] = [
     "application-icon",
 ];
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PackageIcon {
     pub rgba: Vec<u8>,
     pub width: i32,
@@ -231,7 +231,7 @@ fn package_icon(archive: &mut ZipArchive<impl Read + Seek>, field: &str) -> Opti
         let mut data = Vec::new();
         if file.take(ICON_BYTES + 1).read_to_end(&mut data).is_ok()
             && data.len() as u64 <= ICON_BYTES
-            && let Some(icon) = decode_icon(&data)
+            && let Some(icon) = decode_icon(&data, 64)
         {
             return Some(icon);
         }
@@ -239,7 +239,9 @@ fn package_icon(archive: &mut ZipArchive<impl Read + Seek>, field: &str) -> Opti
     None
 }
 
-fn decode_icon(bytes: &[u8]) -> Option<PackageIcon> {
+pub(crate) fn decode_icon(bytes: &[u8], max_side: usize) -> Option<PackageIcon> {
+    use resize::px::RGBA;
+
     let mut decoder = png::Decoder::new(io::Cursor::new(bytes));
     decoder.set_limits(png::Limits {
         bytes: 2 * 1024 * 1024,
@@ -255,26 +257,44 @@ fn decode_icon(bytes: &[u8]) -> Option<PackageIcon> {
     if info.width as usize != width || info.height as usize != height {
         return None;
     }
-    let channels = info.color_type.samples();
-    let scale = width.max(height).max(64);
-    let output_width = (width * 64 / scale).max(1);
-    let output_height = (height * 64 / scale).max(1);
-    let mut rgba = Vec::with_capacity(output_width * output_height * 4);
-    for y in 0..output_height {
-        for x in 0..output_width {
-            let offset = (y * height / output_height) * info.line_size
-                + (x * width / output_width) * channels;
-            match decoded.get(offset..offset + channels)? {
-                [gray] => rgba.extend_from_slice(&[*gray, *gray, *gray, 255]),
-                [gray, alpha] => rgba.extend_from_slice(&[*gray, *gray, *gray, *alpha]),
-                [r, g, b] => rgba.extend_from_slice(&[*r, *g, *b, 255]),
-                [r, g, b, a] => rgba.extend_from_slice(&[*r, *g, *b, *a]),
+    let pixels = decoded
+        .get(..info.buffer_size())?
+        .chunks_exact(info.color_type.samples())
+        .map(|pixel| {
+            Some(match pixel {
+                [gray] => RGBA::new(*gray, *gray, *gray, 255),
+                [gray, alpha] => RGBA::new(*gray, *gray, *gray, *alpha),
+                [r, g, b] => RGBA::new(*r, *g, *b, 255),
+                [r, g, b, a] => RGBA::new(*r, *g, *b, *a),
                 _ => return None,
-            }
-        }
-    }
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let scale = width.max(height).max(max_side);
+    let output_width = (width * max_side / scale).max(1);
+    let output_height = (height * max_side / scale).max(1);
+    let pixels = if (width, height) == (output_width, output_height) {
+        pixels
+    } else {
+        let mut output = vec![RGBA::new(0, 0, 0, 0); output_width * output_height];
+        resize::new(
+            width,
+            height,
+            output_width,
+            output_height,
+            resize::Pixel::RGBA8P,
+            resize::Type::Lanczos3,
+        )
+        .ok()?
+        .resize(&pixels, &mut output)
+        .ok()?;
+        output
+    };
     Some(PackageIcon {
-        rgba,
+        rgba: pixels
+            .into_iter()
+            .flat_map(|p| [p.r, p.g, p.b, p.a])
+            .collect(),
         width: output_width as i32,
         height: output_height as i32,
     })

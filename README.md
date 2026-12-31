@@ -2,7 +2,7 @@
 
 Standalone Rust desktop app with separate **Online modules** and **BAR installer** tabs. Online modules opens by default and lists each module's icon, short description and version. In the BAR tab, choose one `.bar` file and install it on a BlackBerry 10 handset over the USB device connection. The CLI/MCP server shares its BAR validation and handset transport core.
 
-The Online modules tab reads the [BC Manager community registry](https://github.com/T-REX-XP/bc-manager/blob/main/registry/registry.json). An entry marked `installable` needs a versioned HTTPS ZIP artifact with a byte size and SHA-256. The desktop app verifies the downloaded size, hash, and AutoRoot `Package-Id`, then uses a previously trusted root SSH host key and a user-selected private key to call `/var/rootdata/installer` on an existing AutoRoot v4 handset. `ssh` and `scp` must be installed locally. The current registry entry is `source-only` and has no artifact, so it appears in the list but cannot be installed.
+The Online modules tab uses the same published registry and icon artwork as BC Manager on BlackBerry 10. Entries marked `source-only` appear in the list. Entries marked `installable` carry a versioned AutoRoot ZIP. The desktop app verifies its size, SHA-256 and `Package-Id`, then uses a previously trusted root SSH host key and a user-selected private key to call `/var/rootdata/installer` on an AutoRoot v4 handset. Install `ssh` and `scp` locally to use this feature. [Shared registry protocol and manifest](https://github.com/T-REX-XP/bc-manager/blob/main/registry/README.md)
 
 ## Build and test
 
